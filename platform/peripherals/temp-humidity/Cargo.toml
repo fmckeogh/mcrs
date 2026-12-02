@@ -1,0 +1,18 @@
+[package]
+name = "mcrs-temp-humidity"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mcrs-repeater = { path = "../../../repeater" }
+
+defmt = "1.2.0"
+
+embedded-hal-async = "1.0.0"
+
+[dev-dependencies]
+# Host tests need a critical section implementation and a defmt logger; the
+# firmware provides both.
+critical-section = { version = "1.2.0", features = ["std"] }
+defmt = { version = "1.2.0", features = ["unstable-test"] }
+embassy-futures = "0.1.1"

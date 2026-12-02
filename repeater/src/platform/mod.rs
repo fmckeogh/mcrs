@@ -8,12 +8,15 @@
 //! console is an `embedded-io-async` stream and the button an
 //! `embedded-hal-async` input. A board without storage, a console, status
 //! screen, button or battery monitor passes [`NoStorage`], [`NoConsole`],
-//! [`NoDisplay`], [`NoButton`] or [`NoBattery`].
+//! [`NoDisplay`], [`NoButton`] or [`NoBattery`]. A board with a GPS receiver
+//! runs it in a task of its own and reports its fixes to the repeater; see
+//! [`gps`].
 //!
 //! Drivers for particular chips, such as the SX1262 in `mcrs-sx1262`,
 //! implement these traits in crates of their own, so the repeater depends on
 //! no hardware.
 
+pub mod gps;
 pub mod led;
 pub mod sensors;
 pub mod storage;

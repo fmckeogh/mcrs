@@ -42,7 +42,10 @@ use mcrs_protocol::{
 
 #[cfg(feature = "mqtt")]
 use crate::app::mqtt::MqttContext;
-use crate::platform::{Platform, Storage};
+use crate::platform::{
+    Platform, Storage,
+    gps::{GpsFix, GpsStatus},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopDetection {
@@ -151,6 +154,8 @@ pub struct AppContext<P, S> {
     battery_level_percent: AtomicU8,
     battery_millivolts: AtomicU16,
     sensor_readings: RefCell<crate::platform::sensors::SensorReadings>,
+    /// `None` until the board reports a GPS receiver.
+    gps: Cell<Option<GpsStatus>>,
     last_rssi: AtomicI16,
     noise_floor_dbm: Cell<Option<i16>>,
     last_snr_quarters: AtomicI16,
@@ -201,6 +206,7 @@ impl<P: Platform, S: Storage> AppContext<P, S> {
             battery_level_percent: AtomicU8::new(BATTERY_LEVEL_UNKNOWN),
             battery_millivolts: AtomicU16::new(BATTERY_MILLIVOLTS_UNKNOWN),
             sensor_readings: RefCell::new(Default::default()),
+            gps: Cell::new(None),
             last_rssi: AtomicI16::new(0),
             noise_floor_dbm: Cell::new(None),
             last_snr_quarters: AtomicI16::new(0),
@@ -473,6 +479,30 @@ impl<P: Platform, S: Storage> AppContext<P, S> {
                 .unwrap_or(BATTERY_LEVEL_UNKNOWN),
             Ordering::Relaxed,
         );
+    }
+
+    /// Updates what the `gps` command reports. The board's GPS task calls
+    /// this as it powers its receiver on and off, which also shows that the
+    /// board has one.
+    pub fn update_gps_status(&self, update: impl FnOnce(&mut GpsStatus)) {
+        let mut status = self.gps.get().unwrap_or_default();
+        update(&mut status);
+        self.gps.set(Some(status));
+    }
+
+    /// Records a fix from the board's GPS receiver, and sets the wall clock
+    /// from it unless that would move the clock backwards.
+    pub fn report_gps_fix(&self, fix: GpsFix) {
+        let now_ms = self.platform.now_millis();
+        self.update_gps_status(|status| status.last_fix = Some((fix, now_ms)));
+        if self.platform.set_wall_clock_if_forward(fix.unix_seconds) {
+            info!("GPS: clock set to {}", fix.unix_seconds);
+        }
+    }
+
+    /// `None` if the board has no GPS receiver.
+    pub fn gps_status(&self) -> Option<GpsStatus> {
+        self.gps.get()
     }
 
     fn record_packet_received(&self, rssi: i16, snr_quarters: i16) {

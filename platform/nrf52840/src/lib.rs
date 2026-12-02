@@ -12,6 +12,7 @@ use mcrs_repeater::{
 };
 
 pub mod battery;
+pub mod gps;
 mod littlefs;
 pub mod sensors;
 pub mod sleep;

@@ -4,8 +4,10 @@ version = "0.3.1"
 edition = "2024"
 
 [dependencies]
+mcrs-nmea = { path = "../peripherals/nmea" }
 mcrs-repeater = { path = "../../repeater" }
 mcrs-sx1262 = { path = "../peripherals/sx1262" }
+mcrs-temp-humidity = { path = "../peripherals/temp-humidity" }
 
 embassy-executor = { version = "0.10.0", features = [
     "platform-cortex-m",

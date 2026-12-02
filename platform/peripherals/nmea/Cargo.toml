@@ -1,0 +1,13 @@
+[package]
+name = "mcrs-nmea"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mcrs-repeater = { path = "../../../repeater" }
+
+[dev-dependencies]
+# Host tests need a critical section implementation and a defmt logger for
+# the repeater crate; the firmware provides both.
+critical-section = { version = "1.2.0", features = ["std"] }
+defmt = { version = "1.2.0", features = ["unstable-test"] }

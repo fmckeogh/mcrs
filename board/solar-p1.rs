@@ -1,17 +1,21 @@
-//! MCRS repeater for the SenseCAP Solar Node P1 with a USB CDC terminal.
+//! MCRS repeater for the SenseCAP Solar Node P1 and P1-Pro with a USB CDC
+//! terminal. It uses the P1-Pro's L76K GPS receiver, and a temperature and
+//! humidity sensor on the Grove port, when they are fitted.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
 use defmt_rtt as _;
+use embassy_futures::join::join;
 use embassy_nrf::{
-    bind_interrupts,
+    bind_interrupts, buffered_uarte,
     gpio::{Input, Level, Output, OutputDrive, Pull},
     nvmc::Nvmc,
     peripherals,
     rng::Rng,
     spim::{self, Spim},
+    twim::{self, Twim},
 };
 use embassy_time::Delay;
 use embedded_alloc::LlffHeap as Heap;
@@ -19,6 +23,8 @@ use embedded_hal_bus::spi::ExclusiveDevice;
 use mcrs_nrf::{
     HEAP_SIZE, NrfPlatform, NrfStorage,
     battery::{BatteryConfig, NrfBattery},
+    gps::NrfGps,
+    sensors::NrfSensors,
     sleep, usb_console,
 };
 use mcrs_repeater::{
@@ -30,9 +36,13 @@ use mcrs_repeater::{
     },
 };
 use mcrs_sx1262::{BoardConfig, Sx1262, TcxoCtrlVoltage};
+use mcrs_temp_humidity::TempHumidity;
 use panic_probe as _;
 
 const MODEL: &str = "SenseCAP Solar Node P1";
+/// Telemetry channel for the Grove temperature and humidity sensor. Channel 1
+/// is the nRF52840's own temperature.
+const GROVE_SENSOR_CHANNEL: u8 = 2;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
@@ -42,7 +52,9 @@ bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
     SAADC => embassy_nrf::saadc::InterruptHandler;
+    TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
     TWISPI1 => spim::InterruptHandler<peripherals::TWISPI1>;
+    UARTE0 => buffered_uarte::InterruptHandler<peripherals::UARTE0>;
 });
 
 #[embassy_executor::main]
@@ -56,6 +68,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     // Solar P1 (XIAO nRF52840 Plus) has the external components for the VDD DC/DC converter.
     config.dcdc.reg1 = true;
     let p = embassy_nrf::init(config);
+
+    // The P1-Pro's GPS receiver is powered while GNSS_ENABLE (P1.05) is high,
+    // and runs while GNSS_WAKEUP (P0.02) is high. Keep it off, including
+    // through a low-voltage sleep, until the repeater starts it.
+    let gps_power = Output::new(p.P1_05, Level::Low, OutputDrive::Standard);
+    let gps_wake = Output::new(p.P0_02, Level::Low, OutputDrive::Standard);
 
     let mut nss = Output::new(p.P0_04, Level::High, OutputDrive::Standard);
     let mut reset = Output::new(p.P0_28, Level::Low, OutputDrive::Standard);
@@ -125,7 +143,39 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     .unwrap();
     let mut display = NoDisplay;
     let mut button = Input::new(p.P1_07, Pull::Up);
-    let mut sensors = mcrs_nrf::sensors::NrfSensors(embassy_nrf::temp::Temp::new(p.TEMP, Irqs));
+
+    // The Grove port has SDA on P0.09 and SCL on P0.10.
+    let mut twim_config = twim::Config::default();
+    twim_config.sda_pullup = true;
+    twim_config.scl_pullup = true;
+    // EasyDMA cannot send commands that the compiler has placed in flash.
+    let mut twim_ram_buffer = [0u8; 16];
+    let twim = Twim::new(
+        p.TWISPI0,
+        Irqs,
+        p.P0_09,
+        p.P0_10,
+        twim_config,
+        &mut twim_ram_buffer,
+    );
+    let mut sensors = (
+        NrfSensors(embassy_nrf::temp::Temp::new(p.TEMP, Irqs)),
+        TempHumidity::new(twim, Delay, GROVE_SENSOR_CHANNEL),
+    );
+
+    let mut gps = NrfGps::new(
+        p.UARTE0,
+        p.TIMER1,
+        p.PPI_CH0,
+        p.PPI_CH1,
+        p.PPI_GROUP0,
+        // GNSS_TX (P1.12) to our RX, and our TX to GNSS_RX (P1.11)
+        p.P1_12,
+        p.P1_11,
+        Irqs,
+        gps_power,
+        Some(gps_wake),
+    );
 
     let repeater = Repeater::new(
         platform,
@@ -140,15 +190,23 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     );
     let context = repeater.context();
     let sleep_request = repeater
-        .run(true, async {
-            if let Some(usb) = &mut usb {
-                usb.run().await;
-            }
-        })
+        .run(
+            true,
+            join(
+                async {
+                    if let Some(usb) = &mut usb {
+                        usb.run().await;
+                    }
+                },
+                gps.run(context),
+            ),
+        )
         .await;
     if let Some(usb) = &mut usb {
         usb.disable().await;
     }
+    // Keep `gps` alive while asleep, so that its pins hold the receiver off.
+    gps.power_off();
     let lowvoltage = context.with_config(|config| config.lowvoltage()).await;
     battery.shutdown();
     let radio_asleep = sleep::shutdown_radio(&mut radio).await;

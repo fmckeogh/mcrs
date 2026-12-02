@@ -8,7 +8,8 @@ use crate::{
     },
     platform::{
         OtaStatus, Platform, Storage,
-        sensors::{CHANNEL_SELF, SensorValue},
+        gps::GpsStatus,
+        sensors::{CHANNEL_SELF, SensorReadings, SensorValue},
     },
 };
 use alloc::{format, string::String, vec, vec::Vec};
@@ -539,6 +540,14 @@ async fn handle_binary_request<P: Platform, S: Storage>(
                 SensorValue::Voltage(centivolts).encode_lpp(CHANNEL_SELF, &mut response);
             }
             context.sensor_readings.borrow().encode_lpp(&mut response);
+            // Anyone may log in as a guest, so only admins get the position,
+            // as in MeshCore.
+            if privilege == super::remote::RemotePrivilege::Admin
+                && let Some((fix, _)) = context.gps_status().and_then(|status| status.last_fix)
+            {
+                fix.sensor_value()
+                    .encode_lpp(CHANNEL_SELF, &mut response);
+            }
             Some(response)
         }
         REQ_TYPE_GET_NEIGHBOURS => {
@@ -1030,6 +1039,37 @@ async fn handle_command<P: Platform, S: Storage>(
                 String::from("Error - clock cannot go backwards")
             }
         }
+        "gps" => {
+            if !request.privilege.is_privileged() {
+                denied_text()
+            } else {
+                gps_status_text(context.gps_status(), context.platform.now_millis())
+            }
+        }
+        "gps setloc" => {
+            if !request.privilege.is_privileged() {
+                denied_text()
+            } else if let Some((fix, _)) = context.gps_status().and_then(|status| status.last_fix)
+            {
+                match context
+                    .update_config(|config| {
+                        config.set_latitude_microdegrees(Some(fix.latitude_microdegrees))?;
+                        config.set_longitude_microdegrees(Some(fix.longitude_microdegrees))
+                    })
+                    .await
+                {
+                    Ok(()) => format!(
+                        "OK - location now: {},{}",
+                        format_optional_coordinate(Some(fix.latitude_microdegrees)),
+                        format_optional_coordinate(Some(fix.longitude_microdegrees))
+                    ),
+                    Err(error) => format!("Error: {}", error),
+                }
+            } else {
+                String::from("Error - no GPS fix")
+            }
+        }
+        "sensors" => sensors_text(&context.sensor_readings.borrow()),
         "status" => status_text(context),
         "board" => String::from(context.platform.model()),
         "ver" | "version" => String::from(FIRMWARE_VERSION),
@@ -2151,6 +2191,72 @@ fn help_text() -> String {
     String::from("Help: https://github.com/neilalexander/mcrs/blob/main/CONFIG.md")
 }
 
+fn gps_status_text(status: Option<GpsStatus>, now_ms: u64) -> String {
+    let Some(status) = status else {
+        return String::from("GPS: not fitted");
+    };
+    let mut output = String::from(match (status.powered, status.receiving) {
+        (true, true) => "GPS: on, receiving",
+        (true, false) => "GPS: on, waiting for data",
+        (false, true) => "GPS: off",
+        (false, false) => "GPS: off, no data from the receiver",
+    });
+    let Some((fix, received_at_ms)) = status.last_fix else {
+        output.push_str("\nFix: none");
+        return output;
+    };
+    let _ = write!(
+        output,
+        "\nFix: {},{}",
+        format_optional_coordinate(Some(fix.latitude_microdegrees)),
+        format_optional_coordinate(Some(fix.longitude_microdegrees))
+    );
+    if let Some(centimetres) = fix.altitude_centimetres {
+        let _ = write!(output, " alt {}m", format_fixed(centimetres, 100));
+    }
+    if let Some(satellites) = fix.satellites {
+        let _ = write!(output, " sats {}", satellites);
+    }
+    let _ = write!(
+        output,
+        ", {}s ago",
+        now_ms.saturating_sub(received_at_ms) / 1_000
+    );
+    output
+}
+
+fn sensors_text(readings: &SensorReadings) -> String {
+    let mut output = String::new();
+    for reading in readings.iter() {
+        let channel = reading.channel;
+        let _ = match reading.value {
+            SensorValue::Temperature(decicelsius) => writeln!(
+                output,
+                "Channel {channel}: temperature {}C",
+                format_fixed(decicelsius.into(), 10)
+            ),
+            SensorValue::RelativeHumidity(half_percent) => writeln!(
+                output,
+                "Channel {channel}: humidity {}%",
+                format_fixed(i32::from(half_percent) * 5, 10)
+            ),
+            value => writeln!(output, "Channel {channel}: LPP type {}", value.lpp_type()),
+        };
+    }
+    if output.is_empty() {
+        output.push_str("No sensor readings");
+    }
+    output
+}
+
+/// `value / scale`, with as many decimal places as `scale` has zeros.
+fn format_fixed(value: i32, scale: u32) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    let value = value.unsigned_abs();
+    let places = scale.ilog10() as usize;
+    format!("{sign}{}.{:0places$}", value / scale, value % scale)
+}
+
 fn status_text<P: Platform, S: Storage>(context: &AppContext<P, S>) -> String {
     let status = context.status();
     let mut output = String::new();
@@ -2461,6 +2567,9 @@ mod tests {
             "erase config",
             "reboot",
             "hibernate 60",
+            "gps",
+            "gps setloc",
+            "sensors",
         ] {
             for request in authenticated {
                 assert!(request.allows_command(command), "{command}");
@@ -2575,6 +2684,69 @@ mod tests {
             &mut unknown,
         );
         assert_eq!(&unknown[4..6], &[0, 0]);
+    }
+
+    #[test]
+    fn gps_status_describes_the_receiver_and_its_latest_fix() {
+        use crate::platform::gps::{GpsFix, GpsStatus};
+
+        assert_eq!(super::gps_status_text(None, 0), "GPS: not fitted");
+        let fix = GpsFix {
+            latitude_microdegrees: 51_494_720,
+            longitude_microdegrees: -135_278,
+            altitude_centimetres: Some(-1_050),
+            satellites: Some(9),
+            unix_seconds: 1_796_121_912,
+        };
+        let receiving = GpsStatus {
+            powered: true,
+            receiving: true,
+            last_fix: Some((fix, 1_000)),
+        };
+        assert_eq!(
+            super::gps_status_text(Some(receiving), 43_999),
+            "GPS: on, receiving\nFix: 51.494720,-0.135278 alt -10.50m sats 9, 42s ago"
+        );
+        let partial = GpsStatus {
+            last_fix: Some((
+                GpsFix {
+                    altitude_centimetres: None,
+                    satellites: None,
+                    ..fix
+                },
+                1_000,
+            )),
+            ..receiving
+        };
+        assert_eq!(
+            super::gps_status_text(Some(partial), 1_000),
+            "GPS: on, receiving\nFix: 51.494720,-0.135278, 0s ago"
+        );
+        assert_eq!(
+            super::gps_status_text(Some(GpsStatus::default()), 0),
+            "GPS: off, no data from the receiver\nFix: none"
+        );
+    }
+
+    #[test]
+    fn sensor_readings_are_listed_with_units() {
+        use crate::platform::sensors::{SensorReadings, SensorValue};
+
+        let mut readings = SensorReadings::default();
+        assert_eq!(super::sensors_text(&readings), "No sensor readings");
+        assert!(readings.push(1, SensorValue::Temperature(-5)));
+        assert!(readings.push(2, SensorValue::Temperature(245)));
+        assert!(readings.push(2, SensorValue::RelativeHumidity(113)));
+        assert!(readings.push(2, SensorValue::Voltage(420)));
+        assert_eq!(
+            super::sensors_text(&readings),
+            "Channel 1: temperature -0.5C\n\
+             Channel 2: temperature 24.5C\n\
+             Channel 2: humidity 56.5%\n\
+             Channel 2: LPP type 116\n"
+        );
+        assert_eq!(super::format_fixed(3_520, 100), "35.20");
+        assert_eq!(super::format_fixed(-7, 100), "-0.07");
     }
 
     #[test]

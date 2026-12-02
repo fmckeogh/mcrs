@@ -975,6 +975,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcrs-nmea"
+version = "0.1.0"
+dependencies = [
+ "mcrs-repeater",
+]
+
+[[package]]
 name = "mcrs-nrf"
 version = "0.3.1"
 dependencies = [
@@ -992,8 +999,10 @@ dependencies = [
  "embedded-io-async 0.7.0",
  "embedded-storage",
  "littlefs2-rust",
+ "mcrs-nmea",
  "mcrs-repeater",
  "mcrs-sx1262",
+ "mcrs-temp-humidity",
  "panic-probe",
 ]
 
@@ -1035,6 +1044,15 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "lora-phy",
+ "mcrs-repeater",
+]
+
+[[package]]
+name = "mcrs-temp-humidity"
+version = "0.1.0"
+dependencies = [
+ "defmt 1.2.0",
+ "embedded-hal-async",
  "mcrs-repeater",
 ]
 

@@ -762,6 +762,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcrs-nmea"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "defmt",
+ "mcrs-repeater",
+]
+
+[[package]]
 name = "mcrs-protocol"
 version = "0.1.0"
 dependencies = [
@@ -815,6 +824,17 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "lora-phy",
+ "mcrs-repeater",
+]
+
+[[package]]
+name = "mcrs-temp-humidity"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "defmt",
+ "embassy-futures",
+ "embedded-hal-async",
  "mcrs-repeater",
 ]
 
